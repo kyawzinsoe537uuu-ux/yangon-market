@@ -20,7 +20,7 @@ from werkzeug.utils import secure_filename
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "yangon-market-revenue-v6-2026")
 
-ADMIN_PIN = os.environ.get("ADMIN_PIN", "1234")
+ADMIN_PIN = os.environ.get("ADMIN_PIN", "392009")
 TELEGRAM_LINK = os.environ.get("TELEGRAM_LINK", "https://t.me/")
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
@@ -2672,7 +2672,7 @@ def admin_view():
               <form method="post">
                 <input type="hidden" name="action" value="login">
                 <div class="field">
-                  <label>Admin PIN (Default: 1234)</label>
+                  <label>Admin PIN</label>
                   <input type="password" name="pin" required>
                 </div>
                 <button class="btn btn-primary" type="submit" style="width:100%;">Login</button>
