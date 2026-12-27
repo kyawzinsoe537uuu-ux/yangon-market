@@ -1,8 +1,10 @@
 import json
 import os
 import sqlite3
+import struct
 import urllib.parse
 import urllib.request
+import zlib
 from datetime import datetime
 from flask import (
     Flask,
@@ -13,12 +15,13 @@ from flask import (
     g,
     jsonify,
     send_from_directory,
+    Response,
 )
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
-app.secret_key = os.environ.get("SECRET_KEY", "yangon-market-revenue-v6-2026")
+app.secret_key = os.environ.get("SECRET_KEY", "yangon-market-revenue-v8-2026")
 
 ADMIN_PIN = os.environ.get("ADMIN_PIN", "392009")
 TELEGRAM_LINK = os.environ.get("TELEGRAM_LINK", "https://t.me/")
@@ -27,7 +30,9 @@ TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 
 DB_PATH = os.environ.get("DB_PATH", "yangon_market_v4.db")
 UPLOAD_DIR = os.environ.get("UPLOAD_DIR", "uploads")
+STATIC_DIR = os.environ.get("STATIC_DIR", "static")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
+os.makedirs(STATIC_DIR, exist_ok=True)
 
 ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "webp", "gif"}
 
@@ -50,13 +55,13 @@ DEFAULT_PAY_INFO = {
     "bank": os.environ.get("BANK_INFO", "KBZ / CB / AYA Bank: Contact Seller or See Checkout"),
 }
 
-PAYMENT_OPTIONS = [
-    ("Cash on Delivery", "Cash on Delivery (ပစ္စည်းရောက်မှ ငွေရှင်းမည်)"),
-    ("KBZPay", "KBZPay"),
-    ("WavePay", "WavePay"),
-    ("AYA Pay", "AYA Pay"),
-    ("CB Pay", "CB Pay"),
-    ("Bank Transfer", "Bank Transfer (ဘဏ်အကောင့်ဖြင့် ငွေလွှဲမည်)"),
+PAYMENT_META = [
+    ("Cash on Delivery", "COD (အိမ်ရောက်ငွေချေ)", "💵", "pay-cod", "#0f766e"),
+    ("KBZPay", "KBZPay", "🔵", "pay-kbz", "#0054a6"),
+    ("WavePay", "WavePay", "🟡", "pay-wave", "#f5b400"),
+    ("AYA Pay", "AYA Pay", "🔴", "pay-aya", "#c8102e"),
+    ("CB Pay", "CB Pay", "🟢", "pay-cb", "#007a3d"),
+    ("Bank Transfer", "Bank Transfer", "🏦", "pay-bank", "#334155"),
 ]
 
 CAT_LABELS = {
@@ -66,6 +71,44 @@ CAT_LABELS = {
     "Electronics": ("အီလက်ထရောနစ်", "Electronics"),
     "Lifestyle": ("လူသုံးကုန်", "Lifestyle"),
 }
+
+
+def render_payment_badges():
+    chips = "".join(
+        f'<span class="pay-chip {cls}">{icon} {label}</span>'
+        for _, label, icon, cls, _ in PAYMENT_META
+    )
+    return f'<div class="pay-badges">{chips}</div>'
+
+
+def generate_fallback_png(size):
+    """Generates a valid solid teal PNG icon if static/icon-*.png is not uploaded yet."""
+    w = h = size
+    r, g_col, b = 15, 118, 110
+    raw = bytearray()
+    for y in range(h):
+        raw.append(0)
+        for x in range(w):
+            if size // 4 <= x <= (size * 3) // 4 and size // 4 <= y <= (size * 3) // 4:
+                raw.extend((255, 255, 255))
+            else:
+                raw.extend((r, g_col, b))
+
+    def chunk(tag, data):
+        return (
+            struct.pack(">I", len(data))
+            + tag
+            + data
+            + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+        )
+
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"IDAT", zlib.compress(bytes(raw), 9))
+        + chunk(b"IEND", b"")
+    )
 
 
 def allowed_file(filename):
@@ -365,6 +408,81 @@ def uploaded_file(filename):
     return send_from_directory(UPLOAD_DIR, filename)
 
 
+@app.route("/static/<path:filename>")
+def static_file(filename):
+    path = os.path.join(STATIC_DIR, filename)
+    if os.path.exists(path):
+        return send_from_directory(STATIC_DIR, filename)
+    if filename == "icon-192.png":
+        return Response(generate_fallback_png(192), mimetype="image/png")
+    if filename == "icon-512.png":
+        return Response(generate_fallback_png(512), mimetype="image/png")
+    return "", 404
+
+
+@app.route("/manifest.json")
+def manifest():
+    return jsonify(
+        {
+            "name": "Yangon Market",
+            "short_name": "YangonMarket",
+            "description": "Yangon Marketplace — KBZPay, WavePay, AYA Pay, CB Pay, Bank & COD",
+            "start_url": "/",
+            "display": "standalone",
+            "background_color": "#0f766e",
+            "theme_color": "#0f766e",
+            "icons": [
+                {
+                    "src": "/static/icon-192.png",
+                    "sizes": "192x192",
+                    "type": "image/png",
+                    "purpose": "any maskable",
+                },
+                {
+                    "src": "/static/icon-512.png",
+                    "sizes": "512x512",
+                    "type": "image/png",
+                    "purpose": "any maskable",
+                },
+            ],
+        }
+    )
+
+
+@app.route("/sw.js")
+def service_worker():
+    return (
+        "self.addEventListener('install', function(e) { self.skipWaiting(); });\n"
+        "self.addEventListener('fetch', function(e) {});\n",
+        200,
+        {"Content-Type": "application/javascript"},
+    )
+
+
+@app.route("/.well-known/assetlinks.json")
+def assetlinks():
+    raw = os.environ.get("ASSETLINKS_JSON", "[]")
+    try:
+        data = json.loads(raw)
+    except Exception:
+        data = []
+    return jsonify(data)
+
+
+@app.route("/privacy")
+def privacy_policy():
+    body = """
+    <div class="card">
+      <h2>Privacy Policy — Yangon Market</h2>
+      <p>Yangon Market collects only the information necessary to process orders, manage seller shops, and provide in-app buyer-seller chat (such as name, phone number, delivery address, and payment reference details).</p>
+      <p>Uploaded product images and payment slips are used strictly for marketplace operations and order verification. We do not sell personal contact data to third-party data brokers.</p>
+      <p>For data removal or support inquiries, contact our support channel.</p>
+      <a class="btn btn-primary" href="/">← Back to Store</a>
+    </div>
+    """
+    return page_shell("Privacy Policy", body, active_nav="store")
+
+
 def current_user():
     uid = session.get("user_id")
     if not uid:
@@ -440,7 +558,7 @@ def get_seller_payment_summary(db, cart_items):
         bank = s["bank_info"] if s and s["bank_info"] else DEFAULT_PAY_INFO["bank"]
         lines.append(
             f"<div style='margin-bottom:8px;'><strong>🏪 {sname}</strong><br>"
-            f"• {kbz}<br>• {wave}<br>• {aya}<br>• {cb}<br>• {bank}</div>"
+            f"🔵 {kbz}<br>🟡 {wave}<br>🔴 {aya}<br>🟢 {cb}<br>🏦 {bank}</div>"
         )
     return "".join(lines)
 
@@ -491,6 +609,9 @@ def page_shell(title, body_html, active_nav="store"):
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0f766e">
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="/static/icon-192.png">
 <title>{title} - Yangon Market</title>
 <style>
   :root {{
@@ -618,6 +739,56 @@ def page_shell(title, body_html, active_nav="store"):
     padding: 12px;
     margin-bottom: 12px;
     font-size: 0.88rem;
+  }}
+  .pay-badges {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+  }}
+  .pay-chip {{
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 8px;
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: #ffffff;
+  }}
+  .pay-kbz {{ background: #0054a6; }}
+  .pay-wave {{ background: #f5b400; color: #111827; }}
+  .pay-aya {{ background: #c8102e; }}
+  .pay-cb {{ background: #007a3d; }}
+  .pay-bank {{ background: #334155; }}
+  .pay-cod {{ background: #0f766e; border: 1px solid rgba(255,255,255,0.35); }}
+  .pay-grid {{
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+    gap: 8px;
+    margin-top: 6px;
+  }}
+  .pay-option {{
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 10px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--card);
+    cursor: pointer;
+    font-size: 0.85rem;
+    font-weight: 600;
+  }}
+  .pay-option input[type="radio"] {{
+    width: auto;
+    margin: 0;
+  }}
+  .pay-dot {{
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    flex-shrink: 0;
   }}
   .hero {{
     background: linear-gradient(135deg, #0f766e, #115e59);
@@ -825,6 +996,13 @@ def page_shell(title, body_html, active_nav="store"):
     font-size: 0.86rem;
   }}
 </style>
+<script>
+  if ('serviceWorker' in navigator) {{
+    window.addEventListener('load', () => {{
+      navigator.serviceWorker.register('/sw.js').catch(() => {{}});
+    }});
+  }}
+</script>
 </head>
 <body>
 <header>
@@ -844,8 +1022,12 @@ def page_shell(title, body_html, active_nav="store"):
   {body_html}
 </div>
 <footer>
-  <div>Yangon Market — Myanmar Marketplace</div>
-  <div style="display:flex;gap:6px;flex-wrap:wrap;">
+  <div>
+    <div>Yangon Market — Myanmar Marketplace</div>
+    {render_payment_badges()}
+  </div>
+  <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+    <a class="btn btn-sm" href="/privacy">Privacy Policy</a>
     <a class="btn btn-sm" href="{TELEGRAM_LINK}" target="_blank">Telegram Support</a>
     <a class="btn btn-sm" href="/admin">Admin</a>
   </div>
@@ -1554,23 +1736,23 @@ def profile():
 
         <h3 style="margin:14px 0 6px;">💳 {'ရောင်းသူ Pay / Bank အကောင့်များ (ငွေလက်ခံရန်)' if lang == 'mm' else 'Seller Pay & Bank Receiving Accounts'}</h3>
         <div class="field">
-          <label>KBZPay</label>
+          <label>🔵 KBZPay</label>
           <input type="text" name="kbzpay_info" value="{user['kbzpay_info'] or ''}" placeholder="09... (Account Name)">
         </div>
         <div class="field">
-          <label>WavePay</label>
+          <label>🟡 WavePay</label>
           <input type="text" name="wavepay_info" value="{user['wavepay_info'] or ''}" placeholder="09... (Account Name)">
         </div>
         <div class="field">
-          <label>AYA Pay</label>
+          <label>🔴 AYA Pay</label>
           <input type="text" name="ayapay_info" value="{user['ayapay_info'] or ''}" placeholder="09... (Account Name)">
         </div>
         <div class="field">
-          <label>CB Pay</label>
+          <label>🟢 CB Pay</label>
           <input type="text" name="cbpay_info" value="{user['cbpay_info'] or ''}" placeholder="09... (Account Name)">
         </div>
         <div class="field">
-          <label>Bank Account (KBZ / CB / AYA / Yoma etc.)</label>
+          <label>🏦 Bank Account (KBZ / CB / AYA / Yoma etc.)</label>
           <input type="text" name="bank_info" value="{user['bank_info'] or ''}" placeholder="Bank Name - Acc No - Name">
         </div>
 
@@ -1689,8 +1871,9 @@ def home():
           {'ရန်ကုန်မြို့တွင်း Pay・Bank・COD ဖြင့် ဝယ်ယူရောင်းချနိုင်သော ဈေးကွက်' if lang == 'mm' else 'Yangon Marketplace — Pay, Bank & COD'}
         </h2>
         <div style="opacity:0.92;font-size:0.9rem;">
-          {'KBZPay, WavePay, AYA Pay, CB Pay, Bank Transfer, COD နှင့် တိုက်ရိုက် စကားပြောပြီး ဝယ်ယူနိုင်ပါသည်' if lang == 'mm' else 'Supports KBZPay, WavePay, AYA Pay, CB Pay, Bank Transfer, COD & In-App Chat'}
+          {'တိုက်ရိုက် စကားပြောပြီး ဝယ်ယူနိုင်သလို အောက်ပါ Payment များဖြင့် လွယ်ကူစွာ ပေးချေနိုင်ပါသည်' if lang == 'mm' else 'Chat directly with sellers & pay easily with supported Myanmar payments'}
         </div>
+        {render_payment_badges()}
       </div>
       {hero_cta}
     </div>
@@ -1783,6 +1966,7 @@ def product_detail(pid):
             💬 {'ဆိုင်နှင့် စကားပြောမည်' if lang == 'mm' else 'Chat with Seller'}
           </a>
         </div>
+        {render_payment_badges()}
       </div>
     </div>
 
@@ -1946,7 +2130,6 @@ def cart_view():
                     )
 
                 created_ids = []
-                seller_count = len(by_seller)
                 grand_total = 0
 
                 for idx, (sid, info) in enumerate(by_seller.items()):
@@ -2037,8 +2220,15 @@ def cart_view():
         f'<option value="{zkey}" {"selected" if selected_zone==zkey else ""}>{zlabel} (+{fmt_mmk(zcost)})</option>'
         for zkey, (zlabel, zcost) in DELIVERY_ZONES.items()
     )
-    pay_opts_html = "".join(
-        f'<option value="{val}">{label}</option>' for val, label in PAYMENT_OPTIONS
+    pay_cards_html = "".join(
+        f"""
+        <label class="pay-option">
+          <input type="radio" name="payment_method" value="{val}" {'checked' if idx==0 else ''}>
+          <span class="pay-dot" style="background:{color};"></span>
+          <span>{icon} {label}</span>
+        </label>
+        """
+        for idx, (val, label, icon, _, color) in enumerate(PAYMENT_META)
     )
     pay_summary_html = (
         get_seller_payment_summary(db, cart_items) if cart_items else ""
@@ -2076,8 +2266,8 @@ def cart_view():
             <textarea name="address" rows="2" required>{default_addr}</textarea>
           </div>
           <div class="field">
-            <label>{'ငွေပေးချေမှုနည်းလမ်း (Pay / Bank / COD)' if lang == 'mm' else 'Payment Method (Pay / Bank / COD)'}</label>
-            <select name="payment_method">{pay_opts_html}</select>
+            <label>{'ငွေပေးချေမှုနည်းလမ်း ရွေးပါ (Pay / Bank / COD)' if lang == 'mm' else 'Choose Payment Method'}</label>
+            <div class="pay-grid">{pay_cards_html}</div>
           </div>
 
           <div class="pay-box">
