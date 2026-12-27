@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import sqlite3
@@ -21,7 +22,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
-app.secret_key = os.environ.get("SECRET_KEY", "yangon-market-revenue-v9-2026")
+app.secret_key = os.environ.get("SECRET_KEY", "yangon-market-revenue-v10-2026")
 
 ADMIN_PIN = os.environ.get("ADMIN_PIN", "392009")
 TELEGRAM_LINK = os.environ.get("TELEGRAM_LINK", "https://t.me/")
@@ -72,6 +73,20 @@ CAT_LABELS = {
     "Lifestyle": ("လူသုံးကုန်", "Lifestyle"),
 }
 
+CANOPY_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="32" height="32" aria-hidden="true">
+  <polygon points="10,10 54,10 60,24 4,24" fill="#0f766e"/>
+  <polygon points="18,10 27,10 26,24 15,24" fill="#ea580c"/>
+  <polygon points="37,10 46,10 49,24 38,24" fill="#ea580c"/>
+  <path d="M4,24 Q8,31 12,24 Q16,31 20,24 Q24,31 28,24 Q32,31 36,24 Q40,31 44,24 Q48,31 52,24 Q56,31 60,24 L60,27 L4,27 Z" fill="#0f766e"/>
+  <rect x="8" y="29" width="4" height="29" fill="#0f766e"/>
+  <rect x="52" y="29" width="4" height="29" fill="#0f766e"/>
+  <path d="M21,31 L32,45 L43,31 L37,31 L32,38 L27,31 Z M29.5,43 L34.5,43 L34.5,58 L29.5,58 Z" fill="#ea580c"/>
+</svg>"""
+
+
+def render_brand_logo():
+    return f'<span class="brand-logo">{CANOPY_SVG}<span>Yangon Market</span></span>'
+
 
 def render_payment_badges():
     chips = "".join(
@@ -89,7 +104,7 @@ def generate_fallback_png(size):
         raw.append(0)
         for x in range(w):
             if size // 4 <= x <= (size * 3) // 4 and size // 4 <= y <= (size * 3) // 4:
-                raw.extend((255, 255, 255))
+                raw.extend((234, 88, 12))
             else:
                 raw.extend((r, g_col, b))
 
@@ -583,6 +598,11 @@ def page_shell(title, body_html, active_nav="store"):
     color: var(--primary);
     text-decoration: none;
   }}
+  .brand-logo {{
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }}
   .nav {{
     display: flex;
     flex-wrap: wrap;
@@ -926,7 +946,7 @@ def page_shell(title, body_html, active_nav="store"):
 <body>
 <header>
   <div class="header-inner">
-    <a class="brand" href="/">🛍️ Yangon Market</a>
+    <a class="brand" href="/">{render_brand_logo()}</a>
     <div class="nav">
       <a class="btn {'btn-primary' if active_nav=='store' else ''}" href="/">{store_txt}</a>
       <a class="btn {'btn-primary' if active_nav=='cart' else ''}" href="/cart">{cart_txt}</a>
