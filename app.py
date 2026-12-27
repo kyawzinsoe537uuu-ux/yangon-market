@@ -1,10 +1,8 @@
 import json
 import os
 import sqlite3
-import struct
 import urllib.parse
 import urllib.request
-import zlib
 from datetime import datetime
 from flask import (
     Flask,
@@ -21,7 +19,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
-app.secret_key = os.environ.get("SECRET_KEY", "yangon-market-revenue-v11-2026")
+app.secret_key = os.environ.get("SECRET_KEY", "yangon-market-revenue-v12-2026")
 
 ADMIN_PIN = os.environ.get("ADMIN_PIN", "392009")
 TELEGRAM_LINK = os.environ.get("TELEGRAM_LINK", "https://t.me/")
@@ -82,6 +80,14 @@ CANOPY_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" widt
   <path d="M21,31 L32,45 L43,31 L37,31 L32,38 L27,31 Z M29.5,43 L34.5,43 L34.5,58 L29.5,58 Z" fill="#ea580c"/>
 </svg>"""
 
+APP_ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="96" fill="#0f766e"/>
+  <polygon points="96,112 416,112 456,216 56,216" fill="#ffffff"/>
+  <polygon points="168,112 224,112 216,216 144,216" fill="#ea580c"/>
+  <polygon points="288,112 344,112 368,216 296,216" fill="#ea580c"/>
+  <path d="M184,248 L256,344 L328,248 L286,248 L256,292 L226,248 Z M238,332 L274,332 L274,432 L238,432 Z" fill="#ea580c"/>
+</svg>"""
+
 
 def render_brand_logo():
     return f'<span class="brand-logo">{CANOPY_SVG}<span>Yangon Market</span></span>'
@@ -93,63 +99,6 @@ def render_payment_badges():
         for _, label, icon, cls, _ in PAYMENT_META
     )
     return f'<div class="pay-badges">{chips}</div>'
-
-
-def generate_fallback_png(size):
-    w = h = size
-    bg_r, bg_g, bg_b = 15, 118, 110
-    fg_r, fg_g, fg_b = 255, 255, 255
-    ac_r, ac_g, ac_b = 234, 88, 12
-
-    raw = bytearray()
-    margin = size // 6
-    roof_top = size // 4
-    roof_mid = size // 2
-    stem_left = int(size * 0.44)
-    stem_right = int(size * 0.56)
-
-    for y in range(h):
-        raw.append(0)
-        for x in range(w):
-            in_box = margin <= x <= (size - margin) and margin <= y <= (size - margin)
-            if not in_box:
-                raw.extend((bg_r, bg_g, bg_b))
-                continue
-
-            is_roof = roof_top <= y <= roof_mid
-            is_accent_stripe = is_roof and (
-                (int(size * 0.32) <= x <= int(size * 0.44))
-                or (int(size * 0.56) <= x <= int(size * 0.68))
-            )
-            is_y_top = roof_mid < y <= int(size * 0.65) and abs(x - (size // 2)) <= max(
-                2, int((y - roof_mid) * 0.85)
-            )
-            is_y_stem = int(size * 0.60) <= y <= int(size * 0.82) and (
-                stem_left <= x <= stem_right
-            )
-
-            if is_accent_stripe:
-                raw.extend((ac_r, ac_g, ac_b))
-            elif is_roof or is_y_top or is_y_stem:
-                raw.extend((fg_r, fg_g, fg_b))
-            else:
-                raw.extend((bg_r, bg_g, bg_b))
-
-    def chunk(tag, data):
-        return (
-            struct.pack(">I", len(data))
-            + tag
-            + data
-            + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
-        )
-
-    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", ihdr)
-        + chunk(b"IDAT", zlib.compress(bytes(raw), 9))
-        + chunk(b"IEND", b"")
-    )
 
 
 def allowed_file(filename):
@@ -362,22 +311,49 @@ def uploaded_file(filename):
     return send_from_directory(UPLOAD_DIR, filename)
 
 
+@app.route("/static/icon.svg")
+def static_svg_icon():
+    return Response(APP_ICON_SVG, mimetype="image/svg+xml")
+
+
 @app.route("/static/<path:filename>")
 def static_file(filename):
     path = os.path.join(STATIC_DIR, filename)
     if os.path.exists(path):
         return send_from_directory(STATIC_DIR, filename)
-    if filename == "icon-192.png":
-        return Response(generate_fallback_png(192), mimetype="image/png")
-    if filename == "icon-512.png":
-        return Response(generate_fallback_png(512), mimetype="image/png")
+    if filename in ("icon-192.png", "icon-512.png"):
+        return Response(APP_ICON_SVG, mimetype="image/svg+xml")
     return "", 404
 
 
 @app.route("/manifest.json")
 def manifest():
+    has_192 = os.path.exists(os.path.join(STATIC_DIR, "icon-192.png"))
+    has_512 = os.path.exists(os.path.join(STATIC_DIR, "icon-512.png"))
+    if has_192 and has_512:
+        icons = [
+            {
+                "src": "/static/icon-192.png",
+                "sizes": "192x192",
+                "type": "image/png",
+            },
+            {
+                "src": "/static/icon-512.png",
+                "sizes": "512x512",
+                "type": "image/png",
+            },
+        ]
+    else:
+        icons = [
+            {
+                "src": "/static/icon.svg",
+                "sizes": "any",
+                "type": "image/svg+xml",
+            }
+        ]
     return jsonify(
         {
+            "id": "/",
             "name": "Yangon Market",
             "short_name": "YangonMarket",
             "description": "Yangon Marketplace — KBZPay, WavePay, AYA Pay, CB Pay, Bank & COD",
@@ -387,18 +363,7 @@ def manifest():
             "orientation": "portrait",
             "background_color": "#0f766e",
             "theme_color": "#0f766e",
-            "icons": [
-                {
-                    "src": "/static/icon-192.png",
-                    "sizes": "192x192",
-                    "type": "image/png",
-                },
-                {
-                    "src": "/static/icon-512.png",
-                    "sizes": "512x512",
-                    "type": "image/png",
-                },
-            ],
+            "icons": icons,
         }
     )
 
@@ -565,7 +530,7 @@ def page_shell(title, body_html, active_nav="store"):
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0f766e">
 <link rel="manifest" href="/manifest.json">
-<link rel="apple-touch-icon" href="/static/icon-192.png">
+<link rel="apple-touch-icon" href="/static/icon.svg">
 <title>{title} - Yangon Market</title>
 <style>
   :root {{
