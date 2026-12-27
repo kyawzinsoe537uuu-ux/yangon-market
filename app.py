@@ -21,7 +21,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
-app.secret_key = os.environ.get("SECRET_KEY", "yangon-market-revenue-v8-2026")
+app.secret_key = os.environ.get("SECRET_KEY", "yangon-market-revenue-v9-2026")
 
 ADMIN_PIN = os.environ.get("ADMIN_PIN", "392009")
 TELEGRAM_LINK = os.environ.get("TELEGRAM_LINK", "https://t.me/")
@@ -82,7 +82,6 @@ def render_payment_badges():
 
 
 def generate_fallback_png(size):
-    """Generates a valid solid teal PNG icon if static/icon-*.png is not uploaded yet."""
     w = h = size
     r, g_col, b = 15, 118, 110
     raw = bytearray()
@@ -309,93 +308,6 @@ def init_db():
                 (code, pct),
             )
 
-    user_count = db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
-    if user_count == 0:
-        now = datetime.now().strftime("%Y-%m-%d %H:%M")
-        cur = db.execute(
-            """
-            INSERT INTO users
-            (name, phone, password_hash, role, shop_name, address, seller_approved, is_official,
-             kbzpay_info, wavepay_info, ayapay_info, cbpay_info, bank_info, created_at)
-            VALUES (?, ?, ?, 'seller', ?, ?, 1, 1, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                "Yangon Official",
-                "09777888999",
-                generate_password_hash("123456"),
-                "Yangon Official Shop",
-                "ရန်ကုန်မြို့",
-                DEFAULT_PAY_INFO["kbzpay"],
-                DEFAULT_PAY_INFO["wavepay"],
-                DEFAULT_PAY_INFO["ayapay"],
-                DEFAULT_PAY_INFO["cbpay"],
-                DEFAULT_PAY_INFO["bank"],
-                now,
-            ),
-        )
-        seller_id = cur.lastrowid
-        samples = [
-            (
-                seller_id,
-                "Yangon Official Shop",
-                "ရွှေဘိုပေါ်ဆန်း ဆန် (၅ ပြည်)",
-                "Shwe Bo Pawsan Rice (5 Pyi)",
-                32000,
-                29500,
-                "Groceries",
-                20,
-                "",
-                "Best Seller",
-                1,
-            ),
-            (
-                seller_id,
-                "Yangon Official Shop",
-                "မြေပဲဆီစစ်စစ် (၁ ပိဿာ)",
-                "Pure Peanut Oil (1 Viss)",
-                18500,
-                None,
-                "Groceries",
-                25,
-                "",
-                "Popular",
-                0,
-            ),
-            (
-                seller_id,
-                "Yangon Official Shop",
-                "ရန်ကုန် ရှပ်အင်္ကျီ (Cotton)",
-                "Yangon Cotton Shirt",
-                22000,
-                18000,
-                "Fashion",
-                12,
-                "",
-                "Sale",
-                1,
-            ),
-            (
-                seller_id,
-                "Yangon Official Shop",
-                "Wireless Earbuds Pro",
-                "Wireless Earbuds Pro",
-                45000,
-                39000,
-                "Electronics",
-                8,
-                "",
-                "New Arrival",
-                0,
-            ),
-        ]
-        db.executemany(
-            """
-            INSERT INTO products
-            (seller_id, shop_name, name_mm, name_en, price, sale_price, category, stock, image, badge, is_featured)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            samples,
-        )
     db.commit()
     db.close()
 
@@ -732,6 +644,13 @@ def page_shell(title, body_html, active_nav="store"):
     border-radius: 10px;
     margin-bottom: 14px;
   }}
+  .empty-box {{
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 28px 20px;
+    text-align: center;
+  }}
   .pay-box {{
     background: var(--soft);
     border: 1px dashed var(--primary);
@@ -1052,8 +971,12 @@ def toggle_theme():
 def shop_page(seller_id):
     lang = get_lang()
     db = get_db()
-    seller = db.execute("SELECT * FROM users WHERE id = ?", (seller_id,)).fetchone()
+    seller = db.execute(
+        "SELECT * FROM users WHERE id = ? AND role = 'seller' AND seller_approved = 1",
+        (seller_id,),
+    ).fetchone()
     if not seller:
+        session["flash"] = "အရောင်းမရှိသေးပါ။ / Shop not available yet."
         return redirect(url_for("home"))
     sname = seller["shop_name"] or seller["name"]
     products = db.execute(
@@ -1097,6 +1020,10 @@ def shop_page(seller_id):
         </div>
         """)
 
+    empty_shop = (
+        f'<div class="empty-box"><p class="muted" style="margin:0;">{"အရောင်းမရှိသေးပါ။" if lang == "mm" else "No products available yet."}</p></div>'
+    )
+
     body = f"""
     <div class="hero">
       <div>
@@ -1107,7 +1034,7 @@ def shop_page(seller_id):
         💬 {'ဆိုင်နှင့် စကားပြောမည်' if lang == 'mm' else 'Chat with Shop'}
       </a>
     </div>
-    <div class="grid">{''.join(cards_html) if cards_html else '<p class="muted">No products in this shop yet.</p>'}</div>
+    <div class="grid">{''.join(cards_html) if cards_html else empty_shop}</div>
     """
     return page_shell(sname, body, active_nav="store")
 
@@ -1773,16 +1700,20 @@ def home():
     q = request.args.get("q", "").strip()
     selected_cat = request.args.get("cat", "All")
 
-    query = "SELECT * FROM products WHERE 1=1"
+    query = """
+        SELECT p.* FROM products p
+        JOIN users u ON p.seller_id = u.id
+        WHERE u.role = 'seller' AND u.seller_approved = 1
+    """
     params = []
     if selected_cat != "All":
-        query += " AND category = ?"
+        query += " AND p.category = ?"
         params.append(selected_cat)
     if q:
-        query += " AND (name_mm LIKE ? OR name_en LIKE ? OR shop_name LIKE ?)"
+        query += " AND (p.name_mm LIKE ? OR p.name_en LIKE ? OR p.shop_name LIKE ?)"
         like_q = f"%{q}%"
         params.extend([like_q, like_q, like_q])
-    query += " ORDER BY is_featured DESC, id DESC"
+    query += " ORDER BY p.is_featured DESC, p.id DESC"
     products = db.execute(query, params).fetchall()
 
     pills_html = []
@@ -1864,6 +1795,18 @@ def home():
         </a>
         """
 
+    no_sales_html = f"""
+    <div class="empty-box">
+      <h3 style="margin:0 0 6px;">{'အရောင်းမရှိသေးပါ။' if lang == 'mm' else 'No sales / products available yet.'}</h3>
+      <p class="muted" style="margin:0 0 14px;">
+        {'ကုန်ပစ္စည်းတင်ရောင်းလိုပါက ရောင်းသူအကောင့်ဖြင့် ငွေသွင်းပြီး Approve ရယူ၍ ပစ္စည်းတင်ရောင်းနိုင်ပါသည်။' if lang == 'mm' else 'Sellers can register, pay the shop fee, get approved, and list products for sale.'}
+      </p>
+      <a class="btn btn-primary" href="/register">
+        {'🏪 ရောင်းသူအဖြစ် ဆိုင်ဖွင့်ရန်' if lang == 'mm' else 'Open a Seller Shop'}
+      </a>
+    </div>
+    """
+
     body = f"""
     <div class="hero">
       <div>
@@ -1886,9 +1829,7 @@ def home():
 
     <div class="pills">{''.join(pills_html)}</div>
 
-    <div class="grid">
-      {''.join(cards_html) if cards_html else f'<p>{"ပစ္စည်းမတွေ့ပါ။" if lang == "mm" else "No products found."}</p>'}
-    </div>
+    {f'<div class="grid">{"".join(cards_html)}</div>' if cards_html else no_sales_html}
     """
     return page_shell("Store", body, active_nav="store")
 
@@ -1898,8 +1839,16 @@ def product_detail(pid):
     lang = get_lang()
     user = current_user()
     db = get_db()
-    prod = db.execute("SELECT * FROM products WHERE id = ?", (pid,)).fetchone()
+    prod = db.execute(
+        """
+        SELECT p.* FROM products p
+        JOIN users u ON p.seller_id = u.id
+        WHERE p.id = ? AND u.role = 'seller' AND u.seller_approved = 1
+        """,
+        (pid,),
+    ).fetchone()
     if not prod:
+        session["flash"] = "အရောင်းမရှိသေးပါ။"
         return redirect(url_for("home"))
 
     if request.method == "POST":
