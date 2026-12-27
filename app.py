@@ -1,4 +1,3 @@
-import base64
 import json
 import os
 import sqlite3
@@ -22,7 +21,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
-app.secret_key = os.environ.get("SECRET_KEY", "yangon-market-revenue-v10-2026")
+app.secret_key = os.environ.get("SECRET_KEY", "yangon-market-revenue-v11-2026")
 
 ADMIN_PIN = os.environ.get("ADMIN_PIN", "392009")
 TELEGRAM_LINK = os.environ.get("TELEGRAM_LINK", "https://t.me/")
@@ -98,15 +97,43 @@ def render_payment_badges():
 
 def generate_fallback_png(size):
     w = h = size
-    r, g_col, b = 15, 118, 110
+    bg_r, bg_g, bg_b = 15, 118, 110
+    fg_r, fg_g, fg_b = 255, 255, 255
+    ac_r, ac_g, ac_b = 234, 88, 12
+
     raw = bytearray()
+    margin = size // 6
+    roof_top = size // 4
+    roof_mid = size // 2
+    stem_left = int(size * 0.44)
+    stem_right = int(size * 0.56)
+
     for y in range(h):
         raw.append(0)
         for x in range(w):
-            if size // 4 <= x <= (size * 3) // 4 and size // 4 <= y <= (size * 3) // 4:
-                raw.extend((234, 88, 12))
+            in_box = margin <= x <= (size - margin) and margin <= y <= (size - margin)
+            if not in_box:
+                raw.extend((bg_r, bg_g, bg_b))
+                continue
+
+            is_roof = roof_top <= y <= roof_mid
+            is_accent_stripe = is_roof and (
+                (int(size * 0.32) <= x <= int(size * 0.44))
+                or (int(size * 0.56) <= x <= int(size * 0.68))
+            )
+            is_y_top = roof_mid < y <= int(size * 0.65) and abs(x - (size // 2)) <= max(
+                2, int((y - roof_mid) * 0.85)
+            )
+            is_y_stem = int(size * 0.60) <= y <= int(size * 0.82) and (
+                stem_left <= x <= stem_right
+            )
+
+            if is_accent_stripe:
+                raw.extend((ac_r, ac_g, ac_b))
+            elif is_roof or is_y_top or is_y_stem:
+                raw.extend((fg_r, fg_g, fg_b))
             else:
-                raw.extend((r, g_col, b))
+                raw.extend((bg_r, bg_g, bg_b))
 
     def chunk(tag, data):
         return (
@@ -355,7 +382,9 @@ def manifest():
             "short_name": "YangonMarket",
             "description": "Yangon Marketplace — KBZPay, WavePay, AYA Pay, CB Pay, Bank & COD",
             "start_url": "/",
+            "scope": "/",
             "display": "standalone",
+            "orientation": "portrait",
             "background_color": "#0f766e",
             "theme_color": "#0f766e",
             "icons": [
@@ -363,13 +392,11 @@ def manifest():
                     "src": "/static/icon-192.png",
                     "sizes": "192x192",
                     "type": "image/png",
-                    "purpose": "any maskable",
                 },
                 {
                     "src": "/static/icon-512.png",
                     "sizes": "512x512",
                     "type": "image/png",
-                    "purpose": "any maskable",
                 },
             ],
         }
